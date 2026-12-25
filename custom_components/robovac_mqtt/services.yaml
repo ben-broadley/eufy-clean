@@ -105,3 +105,31 @@ forget_map:
         number:
           min: 1
           mode: box
+
+get_clean_history:
+  name: Get cleaning history
+  description: >-
+    Return the past cleans eufy keeps for this robot, including how each one ended.
+  target:
+    entity:
+      domain: vacuum
+      integration: robovac_mqtt
+  fields:
+    count:
+      name: Count
+      description: How many cleans to return per page.
+      default: 20
+      selector:
+        number:
+          min: 1
+          max: 50
+          mode: box
+    page:
+      name: Page
+      description: Page number, starting at 1 for the newest cleans.
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 100
+          mode: box

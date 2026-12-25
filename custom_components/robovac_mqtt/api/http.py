@@ -7,6 +7,7 @@ from typing import Any
 import aiohttp
 
 from ..const import (
+    EUFY_AIOT_API_BASE_URL,
     EUFY_API_DEVICE_LIST,
     EUFY_API_DEVICE_LIST_HOME,
     EUFY_API_DEVICE_V2,
@@ -331,3 +332,32 @@ class EufyHTTPClient:
             if response.status == 200:
                 return (await response.json()).get("data")
             return None
+
+    async def get_clean_records(
+        self, device_sn: str, num: int = 20, page: int = 1
+    ) -> dict[str, Any]:
+        """Get one page of the cleaning history eufy keeps for a device.
+
+        Read only. Returns the reply as it arrives, with the HTTP status when the
+        request is refused, so the caller can say why there is no history.
+        """
+        if not self.user_info:
+            return {"error": "not signed in"}
+        async with self._websession.post(
+            f"{EUFY_AIOT_API_BASE_URL}/app/clean/get_device_clean_record_list",
+            timeout=_REQUEST_TIMEOUT,
+            headers={
+                "content-type": "application/json",
+                "user-agent": "EufyHome-Android-3.1.3-753",
+                "openudid": self.openudid,
+                "os-version": "Android",
+                "model-type": "PHONE",
+                "app-name": "eufy_home",
+                "x-auth-token": self.user_info["user_center_token"],
+                "gtoken": self.user_info["gtoken"],
+            },
+            json={"device_sn": device_sn, "num": num, "page": page},
+        ) as response:
+            if response.status != 200:
+                return {"error": f"HTTP {response.status}"}
+            return await response.json(content_type=None)

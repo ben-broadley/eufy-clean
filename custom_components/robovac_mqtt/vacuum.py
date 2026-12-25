@@ -178,6 +178,34 @@ async def async_setup_entry(
         },
         "async_forget_map",
     )
+    # Past cleans kept by eufy, with how each one ended.
+    platform.async_register_entity_service(
+        "get_clean_history",
+        {
+            vol.Optional("count", default=20): vol.All(
+                vol.Coerce(int), vol.Range(min=1, max=50)
+            ),
+            vol.Optional("page", default=1): vol.All(vol.Coerce(int), vol.Range(min=1)),
+        },
+        "async_get_clean_history",
+        supports_response=SupportsResponse.ONLY,
+    )
+
+
+_PRIVATE_FIELD_PARTS = ("url", "sn", "user", "token", "account", "email", "key")
+
+
+def _without_private_fields(value: Any) -> Any:
+    """Drop links and identifiers from a cloud reply."""
+    if isinstance(value, dict):
+        return {
+            k: _without_private_fields(v)
+            for k, v in value.items()
+            if not any(part in str(k).lower() for part in _PRIVATE_FIELD_PARTS)
+        }
+    if isinstance(value, list):
+        return [_without_private_fields(v) for v in value]
+    return value
 
 
 class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEntity):
@@ -478,6 +506,15 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
         """
         room_id, room_name = self.coordinator.room_id_at_normalized(x, y)
         return {"room_id": room_id, "room_name": room_name or ""}
+
+    async def async_get_clean_history(
+        self, count: int = 20, page: int = 1
+    ) -> ServiceResponse:
+        """Return past cleans, without links, serial numbers or account ids."""
+        reply = await self.coordinator.eufy_login.eufyApi.get_clean_records(
+            self.coordinator.device_id, count, page
+        )
+        return {"reply": _without_private_fields(reply)}
 
     async def async_map_load(self, cloud_mapid: int, seq: int = 1) -> None:
         """Switch the active map to a saved multi-map by its cloud map id.

@@ -131,7 +131,7 @@ def test_hit_test_honours_outline_origin_offset():
     """The room mask can have a different origin than the map; the offset (the same
     one render_map_png applies) must shift the lookup, and out-of-mask -> 0."""
     # origin_x 0, room_outline_origin_x -10, res 5 -> ro_dx = (0 - -10)/5 = 2,
-    # so map pixel px maps to mask column px-2.
+    # and world = origin + pixel * res, so map pixel px is mask column px+2.
     md = _map_with_mask(
         lambda px, py: 4,
         resolution=5,
@@ -140,8 +140,8 @@ def test_hit_test_honours_outline_origin_offset():
         room_outline_origin_x=-10,
         room_outline_origin_y=0,
     )
-    assert md.room_id_at_normalized(0.9, 0.5) == 4  # px 9 -> rx 7 (in bounds)
-    assert md.room_id_at_normalized(0.0, 0.5) == 0  # px 0 -> rx -2 (out of bounds)
+    assert md.room_id_at_normalized(0.0, 0.5) == 4  # px 0 -> rx 2 (in bounds)
+    assert md.room_id_at_normalized(0.9, 0.5) == 0  # px 9 -> rx 11 (out of bounds)
 
 
 def test_hit_test_clamps_normalized_input():

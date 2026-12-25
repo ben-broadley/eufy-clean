@@ -52,7 +52,8 @@ async def async_setup_entry(
                         "wash_frequency_value",
                         "Wash Frequency Value (Time)",
                         15,
-                        25,
+                        # The Omni S2 reports 55 when set in the eufy app.
+                        60,
                         1,  # step
                         lambda cfg: cfg.get("wash", {})
                         .get("wash_freq", {})

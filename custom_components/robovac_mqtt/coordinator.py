@@ -39,6 +39,7 @@ from .api.map_stream import (
     parse_biz_protocol41,
     render_map_png,
     try_decode_as_dynamic_data,
+    MapLayers,
     try_extract_map_data,
     try_extract_map_description,
 )
@@ -150,6 +151,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         self._store = Store(hass, 1, f"{DOMAIN}.{self.device_id}")
         self._map_data_chan_id: int | None = None
         self._map_data: MapData | None = None
+        self._map_layers = MapLayers()
         self._robot_pixel: tuple[int, int] | None = None
         self._robot_trail: list[tuple[int, int]] = []
         self._dock_pixel: tuple[int, int] | None = None
@@ -430,7 +432,9 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 # until the timer fires
                 effective_current_status = self.data.dock_status
                 state_to_publish = replace(
-                    new_state, dock_status=effective_current_status
+                    new_state,
+                    dock_status=effective_current_status,
+                    rooms=self._name_rooms(new_state.rooms),
                 )
 
                 # Remember every visited map id so the Switch Map selector can switch
@@ -477,6 +481,14 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
 
         channel_id, hex_data = result
         _LOGGER.debug("biz/ protocol-41 channel_id=%d, hex_len=%d", channel_id, len(hex_data))
+
+        # Robots that send rooms and zones separately (Omni S2).
+        if self._map_layers.feed(self.device_model, channel_id, hex_data):
+            self._publish_layer_rooms()
+            if self._map_data is not None:
+                self._map_layers.apply(self._map_data)
+                self._rerender_map()
+            return
 
         # Map discovery: a small single-shot MapDescription frame carries the
         # active map's id + friendly name (delivered on a map switch). Capture it
@@ -554,8 +566,37 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             map_data.forbidden_zones = self._map_data.forbidden_zones
             map_data.ban_mop_zones = self._map_data.ban_mop_zones
 
+        self._map_layers.apply(map_data)
         self._map_data = map_data
         self._rerender_map()
+
+    def _name_rooms(self, rooms: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Replace "Room 3" placeholders with the room type from the map."""
+        names = self._map_layers.room_names()
+        return [
+            {**r, "name": names[r["id"]]}
+            if r.get("name") in (None, "", f"Room {r['id']}") and r["id"] in names
+            else r
+            for r in rooms
+        ]
+
+    @callback
+    def _publish_layer_rooms(self) -> None:
+        """Share rooms from the map layers with the entities.
+
+        Only fills in for robots whose room list never arrives by data point.
+        """
+        layers = self._map_layers
+        names = layers.room_names()
+        if not names:
+            return
+        rooms = self._name_rooms(self.data.rooms or [{"id": rid} for rid in names])
+        if rooms == self.data.rooms:
+            return
+        self.async_set_updated_data(
+            replace(self.data, rooms=rooms, map_id=layers.rooms.map_id)
+        )
+        async_dispatcher_send(self.hass, f"{DOMAIN}_{self.device_id}_rooms_updated")
 
     def _pose_to_pixel(self, x_cm: int, y_cm: int) -> tuple[int, int] | None:
         """Convert robot pose (cm) to map pixel coordinates."""

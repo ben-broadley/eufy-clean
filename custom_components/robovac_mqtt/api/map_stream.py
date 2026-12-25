@@ -4,8 +4,9 @@ from __future__ import annotations
 import io
 import json
 import logging
+from collections import Counter
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -134,7 +135,7 @@ class MapData:
         # the room mask has its own origin; this offset matches render_map_png's _ro_dx/_ro_dy.
         ro_dx = round((self.origin_x - self.room_outline_origin_x) / res)
         ro_dy = round((self.origin_y - self.room_outline_origin_y) / res)
-        rx, ry = px - ro_dx, py - ro_dy
+        rx, ry = px + ro_dx, py + ro_dy
         if 0 <= rx < self.room_outline_width and 0 <= ry < self.room_outline_height:
             idx = ry * self.room_outline_width + rx
             if 0 <= idx < len(self.room_pixels):
@@ -239,7 +240,7 @@ def render_map_png(
                 byte_pos = i >> 2
                 bit_pos = (i & 3) * 2
                 pv = (raw[byte_pos] >> bit_pos) & 3 if byte_pos < len(raw) else 0
-                rx, ry = px_x - _ro_dx, py - _ro_dy
+                rx, ry = px_x + _ro_dx, py + _ro_dy
                 if 0 <= rx < _ro_w and 0 <= ry < _ro_h:
                     rpx = room_px[ry * _ro_w + rx]
                     rid = rpx >> 2
@@ -524,6 +525,106 @@ def try_extract_map_data(hex_data: str) -> MapData | None:
         forbidden_zones=forbidden_zones,
         ban_mop_zones=ban_mop_zones,
     )
+
+
+# Friendly room-type names for robots that leave room names empty.
+_ROOM_TYPE_LABELS: dict[int, str] = {
+    1: "Study",
+    2: "Bedroom",
+    3: "Bathroom",
+    4: "Kitchen",
+    5: "Living area",
+    6: "Dining room",
+    7: "Hallway",
+}
+
+
+@dataclass
+class MapLayers:
+    """Map layers that some robots send as separate frames.
+
+    The Omni S2 (T2081) sends the floor, room outline, room details and no-go
+    zones on their own channels instead of one MapBackup. Each is kept here until
+    the floor arrives, whatever order they come in.
+    """
+
+    outline: Any = None
+    outline_pixels: bytes = b""
+    rooms: Any = None
+    zones: Any = None
+
+    # Channel ids by model; other models keep using MapBackup.
+    CHANNELS: ClassVar[dict[str, dict[int, str]]] = {
+        "T2081": {4: "outline", 5: "rooms", 6: "zones"}
+    }
+
+    def feed(self, model: str, channel: int, hex_data: str) -> bool:
+        """Store one layer. Returns False if the frame is not a separate layer."""
+        layer = self.CHANNELS.get(model, {}).get(channel)
+        if layer is None:
+            return False
+        kind = {
+            "outline": stream_pb2.RoomOutline,
+            "rooms": stream_pb2.RoomParams,
+            "zones": stream_pb2.RestrictedZone,
+        }[layer]
+        try:
+            msg = kind.FromString(_hex_to_proto_bytes(hex_data))
+            if layer == "outline":
+                pixels = msg.pixels
+                if len(pixels) != msg.pixel_size:
+                    pixels = _lz4_block_decompress(pixels, msg.pixel_size)
+                if not pixels or len(pixels) != msg.width * msg.height:
+                    raise ValueError("room outline size does not match")
+                self.outline_pixels = bytes(pixels)
+            setattr(self, layer, msg)
+        except Exception as exc:  # malformed frame: keep the last good layer
+            _LOGGER.debug("Map layer %s ignored: %s", layer, exc)
+        return True
+
+    def room_names(self) -> dict[int, str]:
+        """Return the room names, numbering unnamed rooms of the same type."""
+        if self.rooms is None:
+            return {}
+        rooms = sorted(self.rooms.rooms, key=lambda r: r.id)
+        labels = {
+            r.id: _ROOM_TYPE_LABELS.get(r.scene.type, "Room")
+            for r in rooms
+            if not r.name.strip()
+        }
+        totals = Counter(labels.values())
+        seen: Counter[str] = Counter()
+        names: dict[int, str] = {}
+        for room in rooms:
+            label = labels.get(room.id)
+            if label is None:
+                names[room.id] = room.name.strip()
+                continue
+            seen[label] += 1
+            names[room.id] = f"{label} {seen[label]}" if totals[label] > 1 else label
+        return names
+
+    def apply(self, map_data: MapData) -> None:
+        """Add every layer received so far to *map_data*."""
+        names = self.room_names()
+        if names:
+            map_data.room_names = names
+        if self.outline is not None and names:
+            # Cells outside the home carry an id that is not a room: clear them.
+            table = bytes(v if v >> 2 in names else 0 for v in range(256))
+            map_data.room_pixels = self.outline_pixels.translate(table)
+            map_data.room_outline_width = self.outline.width
+            map_data.room_outline_height = self.outline.height
+            map_data.room_outline_origin_x = self.outline.origin.x
+            map_data.room_outline_origin_y = self.outline.origin.y
+        if self.zones is not None:
+            map_data.virtual_walls = [
+                ((w.p0.x, w.p0.y), (w.p1.x, w.p1.y)) for w in self.zones.virtual_walls
+            ]
+            map_data.forbidden_zones = [
+                _quad_points(z) for z in self.zones.forbidden_zones
+            ]
+            map_data.ban_mop_zones = [_quad_points(z) for z in self.zones.ban_mop_zones]
 
 
 def try_extract_map_description(hex_data: str) -> tuple[int, str] | None:

@@ -55,6 +55,8 @@ from .const import (
     DOMAIN,
 )
 from .models import VacuumState
+from .proto.cloud.keepalive_pb2 import KeepAliveRequest
+from .utils import encode_message
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -288,12 +290,40 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             self.client.set_on_biz_message(self._handle_biz_message)
             await self.client.connect()
             await self.async_load_storage()
+            self._start_map_sync()
 
         except Exception as e:
             _LOGGER.error(
                 "Failed to initialize MQTT coordinator for %s: %s", self.device_name, e
             )
             raise
+
+    def _start_map_sync(self) -> None:
+        """Ask the robot for its full map shortly after connecting, then hourly.
+
+        A docked robot sends no map by itself. This is the
+        read-only sync request the eufy app sends when its map screen opens.
+        Only models it has been tested on are asked.
+        """
+        if self.device_model != "T2081":
+            return
+
+        async def _sync(_now: Any) -> None:
+            self._map_sync_cancel = async_call_later(self.hass, 3600, _sync)
+            try:
+                await self.async_send_command(
+                    {
+                        "153": encode_message(
+                            KeepAliveRequest(
+                                timestamp=int(time.time() * 1_000_000), force_sync=True
+                            )
+                        )
+                    }
+                )
+            except HomeAssistantError as err:
+                _LOGGER.debug("Map sync request failed: %s", err)
+
+        self._map_sync_cancel = async_call_later(self.hass, 10, _sync)
 
     async def _initialize_cloud(self) -> None:
         """Initialize cloud polling connection."""
@@ -728,6 +758,9 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
 
     def async_shutdown_timers(self) -> None:
         """Cancel active debounce timers (call before teardown)."""
+        if getattr(self, "_map_sync_cancel", None):
+            self._map_sync_cancel()
+            self._map_sync_cancel = None
         if self._dock_idle_cancel:
             self._dock_idle_cancel()
             self._dock_idle_cancel = None

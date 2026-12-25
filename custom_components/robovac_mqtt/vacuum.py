@@ -192,7 +192,7 @@ async def async_setup_entry(
     )
 
 
-_PRIVATE_FIELD_PARTS = ("url", "sn", "user", "token", "account", "email", "key")
+_PRIVATE_FIELD_PARTS = ("url", "path", "sn", "user", "token", "account", "email", "key")
 
 
 def _without_private_fields(value: Any) -> Any:

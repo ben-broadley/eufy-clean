@@ -1,5 +1,10 @@
 # Eufy Clean — Home Assistant Integration
 
+> [!IMPORTANT]
+> This is a copy of [jeppesens/eufy-clean](https://github.com/jeppesens/eufy-clean) 1.13.1 with changes for the **eufy Omni S2 (T2081)**. For any other robot, use the original.
+>
+> Added on this branch (`omni-s2`): the full map without starting a clean, room and zone outlines, every setting the S2 reports, a cleaning history action, and a retry when eufy briefly refuses a login. Tested on one S2. It doesn't have the original's later changes yet.
+
 Full-featured Home Assistant custom component for Eufy robot vacuums. Controls cleaning scenes, individual rooms, dock station, and streams a live floor map — all over MQTT with no cloud polling.
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)

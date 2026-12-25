@@ -31,6 +31,10 @@ class EufyLoginError(Exception):
     """Eufy Login Error."""
 
 
+class EufyServerBusy(ConnectionError):
+    """Eufy refused the login for a reason that passes by itself."""
+
+
 class EufyLogin:
     def __init__(
         self,
@@ -74,6 +78,8 @@ class EufyLogin:
         eufyLogin = await self.eufyApi.login()
 
         if not eufyLogin:
+            if self.eufyApi.refused_temporarily() is True:
+                raise EufyServerBusy(f"Login refused for now: {self.eufyApi.refusals}")
             raise EufyLoginError("Login failed")
 
         self.mqtt_credentials = eufyLogin["mqtt"]

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from typing import Any
 
 import aiohttp
@@ -42,6 +43,13 @@ _LOGIN_CONFIGS: list[dict[str, str]] = [
 ]
 
 
+# Refusals that clear by themselves, so setup should retry, not ask for a password.
+_TEMPORARY_REFUSAL = re.compile(
+    r"too many|too frequent|frequently|rate limit|try again later|busy|maintenance",
+    re.IGNORECASE,
+)
+
+
 class EufyHTTPClient:
     """HTTP Client for Eufy Authentication and Device Discovery."""
 
@@ -58,6 +66,15 @@ class EufyHTTPClient:
         self._websession = websession
         self.session: dict[str, Any] | None = None
         self.user_info: dict[str, Any] | None = None
+        # Why eufy refused each login attempt: (HTTP status, short reason).
+        self.refusals: list[tuple[int, str]] = []
+
+    def refused_temporarily(self) -> bool:
+        """Was the last login refused for a reason that passes by itself?"""
+        return any(
+            status == 429 or status >= 500 or _TEMPORARY_REFUSAL.search(reason)
+            for status, reason in self.refusals
+        )
 
     async def login(self, validate_only: bool = False) -> dict[str, Any]:
         """Log in, preferring a credential set whose token yields a user_center id.
@@ -71,6 +88,7 @@ class EufyHTTPClient:
         back to any working token — the Tuya cloud path only needs the eufy
         ``user_id``.
         """
+        self.refusals = []
         fallback_session: dict[str, Any] | None = None
         for config in _LOGIN_CONFIGS:
             session = await self._attempt_login(config)
@@ -110,7 +128,7 @@ class EufyHTTPClient:
             self.user_info = None
             return {"session": fallback_session, "user": None, "mqtt": None}
 
-        _LOGGER.error("All login attempts failed.")
+        _LOGGER.error("All login attempts failed: %s", self.refusals)
         return {}
 
     async def _attempt_login(
@@ -154,6 +172,14 @@ class EufyHTTPClient:
                 return response_json
 
             body = response_json or await response.text()
+            reason = ""
+            if isinstance(response_json, dict):
+                code = response_json.get("res_code", response_json.get("code", ""))
+                text = response_json.get("message") or response_json.get("msg") or ""
+                reason = f"{code} {text}".strip()
+                if self.username:
+                    reason = reason.replace(self.username, "<email>")
+            self.refusals.append((response.status, reason[:200]))
             _LOGGER.debug(
                 "Login attempt failed for %s: %s %s",
                 config["label"],

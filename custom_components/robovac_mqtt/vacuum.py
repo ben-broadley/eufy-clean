@@ -575,7 +575,9 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
 
     async def async_start(self, **kwargs: Any) -> None:
         """Start or resume the cleaning task."""
-        if self.activity == VacuumActivity.PAUSED:
+        # After a fault the interrupted clean is still there: continue it, rather
+        # than starting the whole home again.
+        if self.activity in (VacuumActivity.PAUSED, VacuumActivity.ERROR):
             await self.coordinator.async_send_command(
                 self.coordinator.build_device_command("play")
             )

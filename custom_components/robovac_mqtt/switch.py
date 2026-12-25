@@ -14,9 +14,15 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .const import DOMAIN, UNISETTING_SWITCHES
 from .coordinator import EufyCleanCoordinator
-from .entity import API_TYPE_NOVEL, API_TYPE_SCALAR, filter_supported_entities
+from .entity import (
+    API_TYPE_NOVEL,
+    API_TYPE_SCALAR,
+    add_when_reported,
+    effective_api_type,
+    filter_supported_entities,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -75,7 +81,71 @@ async def async_setup_entry(
             ]
         entities.extend(filter_supported_entities(coordinator, candidates))
 
+        if (
+            coordinator.api_type != "legacy"
+            and effective_api_type(coordinator.api_type) == API_TYPE_NOVEL
+        ):
+            add_when_reported(
+                coordinator,
+                config_entry,
+                async_add_entities,
+                _reported_switches(coordinator),
+            )
+
     async_add_entities(entities)
+
+
+def _reported_switches(
+    coordinator: EufyCleanCoordinator,
+) -> list[tuple[Callable[[], bool], Callable[[], SwitchEntity]]]:
+    """Return the switches that exist only on models reporting the setting."""
+
+    def reported(field: str) -> Callable[[], bool]:
+        return lambda: field in coordinator.data.received_fields
+
+    def dock(key: str) -> Callable[[], bool]:
+        return lambda: key in coordinator.data.dock_auto_cfg
+
+    switches: list[tuple[Callable[[], bool], Callable[[], SwitchEntity]]] = [
+        (reported(field), lambda field=field: RobotSettingSwitchEntity(coordinator, field))
+        for field in UNISETTING_SWITCHES
+    ]
+    switches += [
+        (reported("corner_cleaning"), lambda: CornerCleaningSwitchEntity(coordinator)),
+        (reported("smart_mode"), lambda: SmartModeSwitchEntity(coordinator)),
+        (
+            dock("cut_hair"),
+            lambda: DockSwitchEntity(
+                coordinator,
+                "auto_cut_hair",
+                "Auto Hair Cutting",
+                lambda cfg: cfg.get("cut_hair", {}).get("sw", {}).get("value", False),
+                lambda cfg, val: cfg.update(cut_hair={"sw": {"value": val}}),
+                icon="mdi:content-cut",
+            ),
+        ),
+    ]
+    # The dock leaves these two out when off, so "off" and "not fitted" look the
+    # same. Offer them, but switched off in the entity list until someone wants one.
+    for key, name, icon in (
+        ("detergent", "Auto Detergent", "mdi:bottle-tonic-outline"),
+        ("make_disinfectant", "Auto Disinfectant", "mdi:flask-outline"),
+    ):
+        switches.append(
+            (
+                lambda: bool(coordinator.data.dock_auto_cfg),
+                lambda key=key, name=name, icon=icon: DockSwitchEntity(
+                    coordinator,
+                    f"auto_{key}",
+                    name,
+                    lambda cfg: bool(cfg.get(key, False)),
+                    lambda cfg, val: cfg.update({key: val}),
+                    icon=icon,
+                    enabled_default=key in coordinator.data.dock_auto_cfg,
+                ),
+            )
+        )
+    return switches
 
 
 def set_collect_dust(cfg: dict[str, Any], val: bool) -> None:
@@ -138,6 +208,7 @@ class DockSwitchEntity(CoordinatorEntity[EufyCleanCoordinator], SwitchEntity):
         getter: Callable[[dict[str, Any]], bool],
         setter: Callable[[dict[str, Any], bool], None],
         icon: str | None = None,
+        enabled_default: bool = True,
     ) -> None:
         """Initialize the dock switch entity."""
         super().__init__(coordinator)
@@ -147,6 +218,7 @@ class DockSwitchEntity(CoordinatorEntity[EufyCleanCoordinator], SwitchEntity):
         self._attr_unique_id = f"{coordinator.device_id}_{id_suffix}"
         self._attr_has_entity_name = True
         self._attr_name = name_suffix
+        self._attr_entity_registry_enabled_default = enabled_default
         self._attr_entity_category = EntityCategory.CONFIG
         if icon:
             self._attr_icon = icon
@@ -259,6 +331,113 @@ class ChildLockSwitchEntity(CoordinatorEntity[EufyCleanCoordinator], SwitchEntit
         await self.coordinator.async_send_command(command)
         self.coordinator.async_set_updated_data(
             replace(self.coordinator.data, child_lock=state)
+        )
+
+
+class _StateFieldSwitchEntity(CoordinatorEntity[EufyCleanCoordinator], SwitchEntity):
+    """Base for a setting held in one boolean state field."""
+
+    supported_api_types = (API_TYPE_NOVEL,)
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: EufyCleanCoordinator, field: str) -> None:
+        """Initialize the switch for *field*."""
+        super().__init__(coordinator)
+        self._field = field
+        self._attr_unique_id = f"{coordinator.device_id}_{field}"
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return whether the setting is on."""
+        return getattr(self.coordinator.data, self._field)
+
+    @property
+    def available(self) -> bool:
+        """Return whether the device has reported the setting."""
+        return super().available and (
+            self._field in self.coordinator.data.received_fields
+        )
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Turn the setting on."""
+        await self._set_state(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Turn the setting off."""
+        await self._set_state(False)
+
+    def _command(self, state: bool) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def _state_value(self, state: bool) -> Any:
+        return state
+
+    async def _set_state(self, state: bool) -> None:
+        command = self._command(state)
+        if not command:
+            raise HomeAssistantError(f"{self._attr_name} could not be changed safely")
+        await self.coordinator.async_send_command(command)
+        self.coordinator.async_set_updated_data(
+            replace(self.coordinator.data, **{self._field: self._state_value(state)})
+        )
+
+
+class RobotSettingSwitchEntity(_StateFieldSwitchEntity):
+    """One of the robot switches carried by DPS 176."""
+
+    def __init__(self, coordinator: EufyCleanCoordinator, field: str) -> None:
+        """Initialize the switch."""
+        super().__init__(coordinator, field)
+        _, self._attr_name, self._attr_icon = UNISETTING_SWITCHES[field]
+
+    def _command(self, state: bool) -> dict[str, Any]:
+        return self.coordinator.build_device_command(
+            "set_unisetting",
+            setting=self._field,
+            active=state,
+            map_id=self.coordinator.data.map_id,
+        )
+
+
+class SmartModeSwitchEntity(_StateFieldSwitchEntity):
+    """Let the robot choose its own cleaning settings."""
+
+    _attr_name = "Smart Mode"
+    _attr_icon = "mdi:auto-fix"
+
+    def __init__(self, coordinator: EufyCleanCoordinator) -> None:
+        """Initialize the switch."""
+        super().__init__(coordinator, "smart_mode")
+
+    def _command(self, state: bool) -> dict[str, Any]:
+        return self.coordinator.build_device_command("set_smart_mode", active=state)
+
+
+class CornerCleaningSwitchEntity(_StateFieldSwitchEntity):
+    """Mop deep into corners."""
+
+    _attr_name = "Deep Corner Mopping"
+    _attr_icon = "mdi:vector-square"
+
+    def __init__(self, coordinator: EufyCleanCoordinator) -> None:
+        """Initialize the switch."""
+        super().__init__(coordinator, "corner_cleaning")
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return whether deep corner mopping is on."""
+        return self.coordinator.data.corner_cleaning == "Deep"
+
+    def _state_value(self, state: bool) -> str:
+        return "Deep" if state else "Normal"
+
+    def _command(self, state: bool) -> dict[str, Any]:
+        return self.coordinator.build_device_command(
+            "set_corner_cleaning",
+            active=state,
+            water_level=self.coordinator.data.mop_water_level,
         )
 
 

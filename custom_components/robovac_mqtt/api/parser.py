@@ -17,6 +17,7 @@ from ..const import (
     DPS_ROBOT_TELEMETRY,
     EUFY_CLEAN_APP_TRIGGER_MODES,
     EUFY_CLEAN_ERROR_CODES,
+    UNISETTING_SWITCHES,
     EUFY_CLEAN_NOVEL_CLEAN_SPEED,
     FAN_SUCTION_NAMES,
     KNOWN_UNPROCESSED_DPS,
@@ -475,9 +476,10 @@ def _process_other_dps(
             elif key == DPS_MAP["ERROR_CODE"]:
                 error_proto = decode(ErrorCode, value)
                 _LOGGER.debug("Decoded ErrorCode: %s", error_proto)
-                # Repeated Scalar Field (warn) acts like a list
-                if len(error_proto.warn) > 0:
-                    code = error_proto.warn[0]
+                # Errors stop the robot, warnings may not, so an error wins.
+                codes = [*error_proto.error, *error_proto.warn]
+                if codes:
+                    code = codes[0]
                     changes["error_code"] = code
                     changes["error_message"] = EUFY_CLEAN_ERROR_CODES.get(
                         code, "Unknown Error"
@@ -574,6 +576,13 @@ def _process_other_dps(
                 if settings.HasField("children_lock"):
                     changes["child_lock"] = settings.children_lock.value
                     track_received_field(state, changes, "child_lock")
+                for name, (proto_field, _, _) in UNISETTING_SWITCHES.items():
+                    if settings.HasField(proto_field):
+                        changes[name] = getattr(settings, proto_field).value
+                        track_received_field(state, changes, name)
+                if settings.HasField("dust_full_remind"):
+                    changes["dust_full_reminder"] = settings.dust_full_remind.value
+                    track_received_field(state, changes, "dust_full_reminder")
                 off_peak = _extract_off_peak_charging(value)
                 if off_peak is not None:
                     _LOGGER.debug("DPS 176 off-peak parsed: %s", off_peak)
@@ -1045,6 +1054,11 @@ def _process_cleaning_parameters(
             changes["carpet_strategy"],
             carpet_val,
         )
+
+    # Extract number of passes (0 means "not set")
+    if clean_param.clean_times:
+        changes["cleaning_passes"] = clean_param.clean_times
+        track_received_field(state, changes, "cleaning_passes")
 
     # Extract Smart Mode Switch
     if clean_param.HasField("smart_mode_sw"):

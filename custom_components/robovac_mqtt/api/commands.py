@@ -6,6 +6,7 @@ import logging
 from typing import Any, cast
 
 from ..const import (
+    CARPET_STRATEGY_NAMES,
     CLEAN_EXTENT_MAP,
     CLEAN_TYPE_MAP,
     DPS_MAP,
@@ -17,6 +18,7 @@ from ..const import (
     SCALAR_DPS,
     SCALAR_WORK_MODE_GO_HOME,
     SCALAR_WORK_MODE_START,
+    UNISETTING_SWITCHES,
     VOICE_CATALOG,
 )
 from ..proto.cloud.clean_param_pb2 import CleanParam, CleanParamRequest, Fan
@@ -93,13 +95,64 @@ def build_set_clean_speed_command(clean_speed: str) -> dict[str, int]:
     return {}
 
 
-def build_set_water_level_command(water_level: str) -> dict[str, str]:
+def _build_clean_param_command(param: CleanParam) -> dict[str, str]:
+    """Send one cleaning parameter for both whole-home and room/area cleans."""
+    req = CleanParamRequest(clean_param=param, area_clean_param=param)
+    return {DPS_MAP["CLEANING_PARAMETERS"]: encode_message(req)}
+
+
+def build_set_carpet_strategy_command(strategy: str) -> dict[str, str]:
+    """Build command to set what the robot does on carpet."""
+    for value, name in CARPET_STRATEGY_NAMES.items():
+        if name == strategy:
+            return _build_clean_param_command(
+                CleanParam(clean_carpet={"strategy": value})
+            )
+    _LOGGER.warning("Invalid carpet strategy '%s' ignored", strategy)
+    return {}
+
+
+def build_set_corner_cleaning_command(
+    active: bool, water_level: str
+) -> dict[str, str]:
+    """Build command to set deep corner mopping.
+
+    Corner mode and water level share one message, so the current water level
+    has to go with it or the robot would fall back to low water.
+    """
+    level = MOP_LEVEL_MAP.get(water_level.lower())
+    if level is None:
+        _LOGGER.warning("Invalid water_level '%s' ignored", water_level)
+        return {}
+    return _build_clean_param_command(
+        CleanParam(mop_mode={"level": level, "corner_clean": MOP_CORNER_MAP[active]})
+    )
+
+
+def build_set_smart_mode_command(active: bool) -> dict[str, str]:
+    """Build command to let the robot choose its own cleaning settings."""
+    return _build_clean_param_command(CleanParam(smart_mode_sw={"value": active}))
+
+
+def build_set_cleaning_passes_command(passes: int) -> dict[str, str]:
+    """Build command to set how many times each area is cleaned."""
+    if passes < 1:
+        _LOGGER.warning("Invalid cleaning passes '%s' ignored", passes)
+        return {}
+    return _build_clean_param_command(CleanParam(clean_times=passes))
+
+
+def build_set_water_level_command(
+    water_level: str, corner_cleaning: str = "Normal"
+) -> dict[str, str]:
     """Build command to set mop water level for both auto and room/area cleans."""
     level_val = MOP_LEVEL_MAP.get(water_level.lower())
     if level_val is None:
         _LOGGER.warning("Invalid water_level '%s' ignored", water_level)
         return {}
-    param = CleanParam(mop_mode={"level": level_val})
+    # Corner mode shares this message: carry it, or it would reset to normal.
+    corner = MOP_CORNER_MAP[corner_cleaning == "Deep"]
+    param = CleanParam(mop_mode={"level": level_val, "corner_clean": corner})
     req = CleanParamRequest(clean_param=param, area_clean_param=param)
     value = encode_message(req)
     return {DPS_MAP["CLEANING_PARAMETERS"]: value}
@@ -530,6 +583,32 @@ def build_set_child_lock_command(active: bool) -> dict[str, str]:
     return {DPS_MAP["UNSETTING"]: value}
 
 
+def build_set_unisetting_command(
+    setting: str, active: bool, map_id: int = 0
+) -> dict[str, str]:
+    """Build command to toggle one robot switch, leaving the others unset.
+
+    Turning multiple maps off lets the robot drop saved maps, so the current map
+    is always named as one to keep. Without a known map the command is refused.
+    """
+    if setting not in UNISETTING_SWITCHES:
+        _LOGGER.warning("Unknown robot setting '%s' ignored", setting)
+        return {}
+    data: dict[str, Any] = {UNISETTING_SWITCHES[setting][0]: {"value": active}}
+    if setting == "multi_map" and not active:
+        if map_id <= 0:
+            _LOGGER.warning("Not turning off multiple maps: current map unknown")
+            return {}
+        data["multi_map_options"] = {"retain": {"map_id": [map_id]}}
+    return {DPS_MAP["UNSETTING"]: encode(UnisettingRequest, data)}
+
+
+def build_set_dust_full_reminder_command(minutes: int) -> dict[str, str]:
+    """Build command to set the dust-full reminder time."""
+    value = encode(UnisettingRequest, {"dust_full_remind": {"value": minutes}})
+    return {DPS_MAP["UNSETTING"]: value}
+
+
 def build_set_undisturbed_command(
     active: bool,
     begin_hour: int,
@@ -620,6 +699,12 @@ def build_command(
         return _build_manual_cmd("go_dry", False)
     if cmd == "go_selfcleaning":
         return _build_manual_cmd("go_selfcleaning", True)
+    if cmd == "descale":
+        return _build_manual_cmd("go_remove_scale")
+    if cmd == "cut_hair":
+        return _build_manual_cmd("go_cut_hair")
+    if cmd == "self_maintain":
+        return _build_manual_cmd("self_maintain")
     if cmd == "collect_dust":
         return _build_manual_cmd("go_collect_dust", True)
 
@@ -633,7 +718,9 @@ def build_command(
     if cmd == "set_fan_speed":
         return build_set_clean_speed_command(kwargs.get("fan_speed", ""))
     if cmd == "set_water_level":
-        return build_set_water_level_command(kwargs.get("water_level", ""))
+        return build_set_water_level_command(
+            kwargs.get("water_level", ""), kwargs.get("corner_cleaning", "Normal")
+        )
     if cmd == "scene_clean":
         return build_scene_clean_command(int(kwargs.get("scene_id", 0)))
     if cmd == "room_clean":
@@ -668,6 +755,24 @@ def build_command(
         return build_set_auto_action_cfg_command(kwargs.get("cfg", {}))
     if cmd == "reset_accessory":
         return build_reset_accessory_command(int(kwargs.get("reset_type", 0)))
+    if cmd == "set_unisetting":
+        return build_set_unisetting_command(
+            str(kwargs.get("setting", "")),
+            bool(kwargs.get("active", True)),
+            int(kwargs.get("map_id", 0)),
+        )
+    if cmd == "set_dust_full_reminder":
+        return build_set_dust_full_reminder_command(int(kwargs["minutes"]))
+    if cmd == "set_carpet_strategy":
+        return build_set_carpet_strategy_command(str(kwargs["strategy"]))
+    if cmd == "set_corner_cleaning":
+        return build_set_corner_cleaning_command(
+            bool(kwargs["active"]), str(kwargs["water_level"])
+        )
+    if cmd == "set_smart_mode":
+        return build_set_smart_mode_command(bool(kwargs["active"]))
+    if cmd == "set_cleaning_passes":
+        return build_set_cleaning_passes_command(int(kwargs["passes"]))
     if cmd == "set_child_lock":
         return build_set_child_lock_command(bool(kwargs.get("active", True)))
     if cmd == "set_do_not_disturb":

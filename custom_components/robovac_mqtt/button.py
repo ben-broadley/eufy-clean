@@ -133,6 +133,32 @@ async def async_setup_entry(
                 "stop_dry",
                 supported_api_types=(API_TYPE_NOVEL,),
             ),
+            RoboVacButton(
+                coordinator,
+                "Resume Cleaning",
+                "_resume_cleaning",
+                "resume",
+                "mdi:play-pause",
+                supported_api_types=(API_TYPE_NOVEL,),
+            ),
+            # Long dock jobs that not every dock has, so off until wanted.
+            *(
+                RoboVacButton(
+                    coordinator,
+                    name,
+                    f"_{command}",
+                    command,
+                    icon,
+                    category=EntityCategory.CONFIG,
+                    supported_api_types=(API_TYPE_NOVEL,),
+                    enabled_default=False,
+                )
+                for name, command, icon in (
+                    ("Descale Dock", "descale", "mdi:water-remove-outline"),
+                    ("Cut Hair", "cut_hair", "mdi:content-cut"),
+                    ("Full Dock Clean", "self_maintain", "mdi:shimmer"),
+                )
+            ),
             # Detangle roller brush — scalar/Tuya devices only (DPS 153).
             RoboVacButton(
                 coordinator,
@@ -185,6 +211,7 @@ class RoboVacButton(CoordinatorEntity[EufyCleanCoordinator], ButtonEntity):
         category: EntityCategory | None = None,
         available_fn: Callable[[EufyCleanCoordinator], bool] | None = None,
         supported_api_types: tuple[str, ...] | None = None,
+        enabled_default: bool = True,
         **kwargs: Any,
     ) -> None:
         """Initialize button."""
@@ -202,6 +229,7 @@ class RoboVacButton(CoordinatorEntity[EufyCleanCoordinator], ButtonEntity):
 
         self._attr_device_info = coordinator.device_info
         self._attr_entity_category = category
+        self._attr_entity_registry_enabled_default = enabled_default
         if icon:
             self._attr_icon = icon
 

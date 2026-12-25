@@ -14,9 +14,13 @@ to the registry (e.g. no scalar-only switches on X-series devices).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TypeVar
 
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import callback
 from homeassistant.helpers.entity import Entity
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import EufyCleanCoordinator
 
@@ -46,3 +50,30 @@ def filter_supported_entities(
         if (supported := getattr(entity, "supported_api_types", None)) is None
         or api_type in supported
     ]
+
+
+def add_when_reported(
+    coordinator: EufyCleanCoordinator,
+    config_entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+    candidates: list[tuple[Callable[[], bool], Callable[[], Entity]]],
+) -> None:
+    """Add each entity the first time the device reports the setting behind it.
+
+    Models differ in which optional settings they have, and there is no list of
+    them up front. Waiting for the report means a robot never shows a control it
+    does not have. Each candidate is (is it reported?, build the entity).
+    """
+    waiting = list(candidates)
+
+    @callback
+    def _check() -> None:
+        ready = [item for item in waiting if item[0]()]
+        if not ready:
+            return
+        for item in ready:
+            waiting.remove(item)
+        async_add_entities([build() for _, build in ready])
+
+    _check()
+    config_entry.async_on_unload(coordinator.async_add_listener(_check))

@@ -16,6 +16,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from ._orphan_cleanup import prune_orphan_entities
 from .const import (
+    CARPET_STRATEGY_NAMES,
     DOMAIN,
     DRY_DURATION_MAP,
     EUFY_CLEAN_CLEANING_INTENSITIES,
@@ -28,7 +29,13 @@ from .const import (
     VOICE_CATALOG,
 )
 from .coordinator import EufyCleanCoordinator
-from .entity import API_TYPE_NOVEL, API_TYPE_SCALAR, filter_supported_entities
+from .entity import (
+    API_TYPE_NOVEL,
+    API_TYPE_SCALAR,
+    add_when_reported,
+    effective_api_type,
+    filter_supported_entities,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -155,6 +162,17 @@ async def async_setup_entry(
 
         entities.extend(filter_supported_entities(coordinator, candidates))
 
+        if (
+            coordinator.api_type != "legacy"
+            and effective_api_type(coordinator.api_type) == API_TYPE_NOVEL
+        ):
+            add_when_reported(
+                coordinator,
+                config_entry,
+                async_add_entities,
+                _reported_selects(coordinator),
+            )
+
     # Prune registry orphans (e.g., scene/clean_room entities registered by an
     # older build but no longer created on Tuya transports).
     prune_orphan_entities(
@@ -166,6 +184,62 @@ async def async_setup_entry(
     )
 
     async_add_entities(entities)
+
+
+_CARPET_OPTIONS = list(CARPET_STRATEGY_NAMES.values())
+_WASH_DURATIONS = {"SHORT": "Short", "MEDIUM": "Medium", "LONG": "Long"}
+_DRY_MODES = {"CLOSE": "Off", "STANDARD": "Standard", "QUICK": "Quick"}
+
+
+def _reported_selects(
+    coordinator: EufyCleanCoordinator,
+) -> list[tuple[Callable[[], bool], Callable[[], SelectEntity]]]:
+    """Return the selects that exist only on models reporting the setting."""
+    return [
+        (
+            lambda: "carpet_strategy" in coordinator.data.received_fields,
+            lambda: CarpetStrategySelectEntity(coordinator),
+        ),
+        (
+            lambda: "wash_duration" in coordinator.data.dock_auto_cfg.get("wash", {}),
+            lambda: DockSelectEntity(
+                coordinator,
+                "wash_duration",
+                "Wash Duration",
+                list(_WASH_DURATIONS.values()),
+                lambda cfg: _WASH_DURATIONS[
+                    cfg["wash"].get("wash_duration", {}).get("level", "SHORT")
+                ],
+                _set_wash_duration,
+                icon="mdi:timer-outline",
+            ),
+        ),
+        (
+            lambda: "dry" in coordinator.data.dock_auto_cfg,
+            lambda: DockSelectEntity(
+                coordinator,
+                "dry_mode",
+                "Dry Mode",
+                list(_DRY_MODES.values()),
+                lambda cfg: _DRY_MODES[cfg.get("dry", {}).get("cfg", "CLOSE")],
+                _set_dry_mode,
+                icon="mdi:tumble-dryer",
+            ),
+        ),
+    ]
+
+
+def _set_wash_duration(cfg: dict[str, Any], val: str) -> None:
+    """Helper to set how long the mop is washed for."""
+    level = next(k for k, v in _WASH_DURATIONS.items() if v == val)
+    cfg.setdefault("wash", {})["wash_duration"] = {"level": level}
+
+
+def _set_dry_mode(cfg: dict[str, Any], val: str) -> None:
+    """Helper to set how the mop is dried."""
+    cfg.setdefault("dry", {})["cfg"] = next(
+        k for k, v in _DRY_MODES.items() if v == val
+    )
 
 
 def _set_wash_freq_mode(cfg: dict[str, Any], val: str) -> None:
@@ -731,6 +805,27 @@ class MopIntensitySelectEntity(_StateBackedSelectEntity):
     def _option_to_state(self, option: str) -> str:
         """Map the Matter-facing intensity option to the device water level."""
         return _MOP_INTENSITY_TO_WATER_LEVEL.get(option, option)
+
+
+class CarpetStrategySelectEntity(_StateBackedSelectEntity):
+    """What the robot does when it meets carpet while mopping."""
+
+    supported_api_types = (API_TYPE_NOVEL,)
+
+    _attr_has_entity_name = True
+    _attr_name = "Carpet Handling"
+    _attr_icon = "mdi:rug"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_options = _CARPET_OPTIONS
+    _command_name = "set_carpet_strategy"
+    _command_arg_name = "strategy"
+    _state_field = "carpet_strategy"
+    _available_field = "carpet_strategy"
+    _log_label = "Carpet handling"
+
+    def __init__(self, coordinator: EufyCleanCoordinator) -> None:
+        """Initialize carpet handling select."""
+        super().__init__(coordinator, "carpet_strategy")
 
 
 class CleaningIntensitySelectEntity(_StateBackedSelectEntity):

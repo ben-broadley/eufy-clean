@@ -209,6 +209,37 @@ EUFY_CLEAN_CLEANING_MODES = list(CLEANING_MODE_NAMES.values())
 EUFY_CLEAN_WATER_LEVELS = list(MOP_WATER_LEVEL_NAMES.values())
 EUFY_CLEAN_CLEANING_INTENSITIES = list(CLEANING_INTENSITY_NAMES.values())
 
+# Robot switches carried by DPS 176. State field -> (protobuf field, name, icon).
+# The protobuf field name is the same in UnisettingRequest and UnisettingResponse.
+UNISETTING_SWITCHES: dict[str, tuple[str, str, str]] = {
+    "obstacle_ai": ("ai_see", "Obstacle Recognition", "mdi:eye-outline"),
+    "multi_map": ("multi_map_sw", "Multiple Maps", "mdi:layers-outline"),
+    "suggest_no_go_zones": (
+        "suggest_restricted_zone_sw",
+        "Suggest No-Go Zones",
+        "mdi:map-marker-question-outline",
+    ),
+    "water_level_display": (
+        "water_level_sw",
+        "Clean Water Level Display",
+        "mdi:water-percent",
+    ),
+    "live_photo": ("live_photo_sw", "Obstacle Photos", "mdi:camera-outline"),
+    "smart_follow": ("smart_follow_sw", "Follow Mode", "mdi:walk"),
+    "pet_mess_avoidance": (
+        "poop_avoidance_sw",
+        "Pet Mess Avoidance",
+        "mdi:emoticon-poop",
+    ),
+    "pet_mode": ("pet_mode_sw", "Pet Mode", "mdi:paw"),
+    "deep_mop_corners": (
+        "deep_mop_corner_sw",
+        "Deep Mop Corners",
+        "mdi:border-bottom-variant",
+    ),
+    "resume_patrol": ("cruise_continue_sw", "Resume Patrol", "mdi:map-marker-path"),
+}
+
 CARPET_STRATEGY_NAMES = {
     0: "Auto Raise",
     1: "Avoid",

@@ -188,6 +188,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         """
         if self.api_type == "legacy":
             return build_legacy_command(command, **kwargs)
+        if command == "set_water_level":
+            kwargs.setdefault("corner_cleaning", self.data.corner_cleaning)
         return build_command(command, api_type=self.api_type, **kwargs)
 
     @property

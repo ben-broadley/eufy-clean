@@ -6,9 +6,9 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
-from homeassistant.components.number import NumberEntity
+from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import PERCENTAGE, EntityCategory
+from homeassistant.const import PERCENTAGE, UnitOfTime, EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -16,7 +16,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import EufyCleanCoordinator
-from .entity import API_TYPE_NOVEL, filter_supported_entities
+from .entity import API_TYPE_NOVEL, add_when_reported, effective_api_type, filter_supported_entities
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -65,6 +65,41 @@ async def async_setup_entry(
                 ],
             )
         )
+
+        if effective_api_type(coordinator.api_type) == API_TYPE_NOVEL:
+            add_when_reported(
+                coordinator,
+                config_entry,
+                async_add_entities,
+                [
+                    (
+                        lambda c=coordinator: "cleaning_passes" in c.data.received_fields,
+                        lambda c=coordinator: StateNumberEntity(
+                            c,
+                            "cleaning_passes",
+                            "Cleaning Passes",
+                            "set_cleaning_passes",
+                            "passes",
+                            (1, 3, 1),
+                            "mdi:repeat",
+                        ),
+                    ),
+                    (
+                        lambda c=coordinator: "dust_full_reminder"
+                        in c.data.received_fields,
+                        lambda c=coordinator: StateNumberEntity(
+                            c,
+                            "dust_full_reminder",
+                            "Dust Full Reminder",
+                            "set_dust_full_reminder",
+                            "minutes",
+                            (0, 60000, 60),
+                            "mdi:delete-clock-outline",
+                            UnitOfTime.MINUTES,
+                        ),
+                    ),
+                ],
+            )
 
     async_add_entities(entities)
 
@@ -182,4 +217,60 @@ class VolumeNumberEntity(CoordinatorEntity[EufyCleanCoordinator], NumberEntity):
         await self.coordinator.async_send_command(command)
         self.coordinator.async_set_updated_data(
             replace(self.coordinator.data, volume=pct)
+        )
+
+
+class StateNumberEntity(CoordinatorEntity[EufyCleanCoordinator], NumberEntity):
+    """A number setting held in one state field."""
+
+    supported_api_types = (API_TYPE_NOVEL,)
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_mode = NumberMode.BOX
+
+    def __init__(
+        self,
+        coordinator: EufyCleanCoordinator,
+        field: str,
+        name: str,
+        command: str,
+        argument: str,
+        limits: tuple[int, int, int],
+        icon: str,
+        unit: str | None = None,
+    ) -> None:
+        """Initialize the number for *field*; limits are (min, max, step)."""
+        super().__init__(coordinator)
+        self._field = field
+        self._command = command
+        self._argument = argument
+        self._attr_unique_id = f"{coordinator.device_id}_{field}"
+        self._attr_name = name
+        self._attr_icon = icon
+        self._attr_native_unit_of_measurement = unit
+        self._attr_native_min_value = limits[0]
+        self._attr_native_max_value = limits[1]
+        self._attr_native_step = limits[2]
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def available(self) -> bool:
+        """Return whether the device has reported the setting."""
+        return super().available and (
+            self._field in self.coordinator.data.received_fields
+        )
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the current value."""
+        return getattr(self.coordinator.data, self._field)
+
+    async def async_set_native_value(self, value: float) -> None:
+        """Send the new value."""
+        command = self.coordinator.build_device_command(
+            self._command, **{self._argument: int(value)}
+        )
+        await self.coordinator.async_send_command(command)
+        self.coordinator.async_set_updated_data(
+            replace(self.coordinator.data, **{self._field: int(value)})
         )

@@ -88,6 +88,7 @@ def test_update_state_error_code(mock_decode):
 
     # Mock ErrorCode
     mock_error = MagicMock(spec=ErrorCode)
+    mock_error.error = []
     mock_error.warn = [1]  # CRASH BUFFER STUCK
     mock_decode.return_value = mock_error
 

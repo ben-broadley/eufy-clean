@@ -453,3 +453,14 @@ async def test_active_map_select_unknown_raises(mock_coordinator):
     entity.async_write_ha_state = MagicMock()
     with pytest.raises(HomeAssistantError):
         await entity.async_select_option("Nope (ID: 99)")
+
+
+@pytest.mark.asyncio
+async def test_select_logs_escape_line_breaks(caplog):
+    coordinator = MagicMock()
+    coordinator.data = VacuumState()
+    coordinator.room_name_overrides = {}
+    for cls in (SceneSelectEntity, RoomSelectEntity):
+        await cls(coordinator).async_select_option("x\nFORGED")
+    assert "FORGED" in caplog.text
+    assert "\nFORGED" not in caplog.text

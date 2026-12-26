@@ -2,6 +2,7 @@
 
 # pylint: disable=redefined-outer-name
 
+import asyncio
 from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -659,3 +660,84 @@ async def test_cloud_poll_backoff_caps_at_max(mock_hass, mock_login):
         await coordinator._async_update_data()
 
     assert coordinator.update_interval <= timedelta(minutes=5)
+
+
+def _limits_coordinator(mock_hass, mock_login):
+    info = {"deviceId": "test_id", "deviceModel": "T2118", "deviceName": "Test Vac"}
+    return EufyCleanCoordinator(mock_hass, mock_login, info)
+
+
+@pytest.mark.asyncio
+async def test_render_is_single_flight_and_ends_with_newest(mock_hass, mock_login):
+    """Requests during a render do not start another; one more render follows."""
+    coordinator = _limits_coordinator(mock_hass, mock_login)
+    coordinator._map_data = MapData(raw_pixels=b"", width=1, height=1)
+    mock_hass.async_create_task = asyncio.ensure_future
+    seen = []
+    release = asyncio.Event()
+
+    async def _render_once():
+        seen.append(coordinator._map_data.width)
+        await release.wait()
+
+    coordinator._async_render_once = _render_once
+    with patch(
+        "custom_components.robovac_mqtt.coordinator._MIN_RENDER_INTERVAL", 0
+    ):
+        coordinator._rerender_map()
+        await asyncio.sleep(0)
+        for width in (2, 3, 4):
+            coordinator._map_data = MapData(raw_pixels=b"", width=width, height=1)
+            coordinator._rerender_map()
+        await asyncio.sleep(0)
+        assert seen == [1]
+        release.set()
+        await coordinator._render_task
+    assert seen == [1, 4]
+
+
+@pytest.mark.asyncio
+async def test_trail_is_bounded_also_when_loaded(mock_hass, mock_login):
+    coordinator = _limits_coordinator(mock_hass, mock_login)
+    coordinator._store.async_load = AsyncMock(
+        return_value={"robot_trail": [[i, 0] for i in range(12000)]}
+    )
+    await coordinator.async_load_storage()
+    coordinator._robot_trail.append((12000, 0))
+    assert len(coordinator._robot_trail) == 10000
+    assert coordinator._robot_trail[-1] == (12000, 0)
+
+
+def test_phone_alerts_are_limited_across_clears(mock_hass, mock_login):
+    """The first alert goes at once; repeats and floods of codes are held back."""
+    coordinator = _limits_coordinator(mock_hass, mock_login)
+    mock_hass.config_entries.async_get_entry.return_value.options = {
+        "notify_mobile_service": "phone",
+        "notify_desktop": False,
+    }
+    with patch("custom_components.robovac_mqtt.coordinator.pn_async_dismiss"):
+        coordinator._notify_error(1, "stuck")
+        assert mock_hass.services.async_call.call_count == 1
+        for code in (2, 1, 2, 1):
+            coordinator._clear_error_notification()
+            coordinator._notify_error(code, "stuck")
+        assert mock_hass.services.async_call.call_count == 2
+        for code in range(3, 30):
+            coordinator._notify_error(code, "stuck")
+    assert mock_hass.services.async_call.call_count == 5
+
+
+def test_saved_maps_are_bounded_and_saves_coalesced(mock_hass, mock_login):
+    coordinator = _limits_coordinator(mock_hass, mock_login)
+    coordinator.async_save_maps = MagicMock()
+    coordinator.last_seen_maps = {1: "Home"}
+    with patch(
+        "custom_components.robovac_mqtt.coordinator.async_call_later"
+    ) as later:
+        for map_id in range(2, 100):
+            coordinator._remember_map_id(map_id)
+    assert len(coordinator.last_seen_maps) == 20
+    assert coordinator.last_seen_maps[1] == "Home"
+    assert 99 in coordinator.last_seen_maps
+    assert coordinator.async_save_maps.call_count == 1
+    later.assert_called_once()

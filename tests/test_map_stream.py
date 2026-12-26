@@ -225,3 +225,27 @@ def test_map_description_strips_whitespace():
         6,
         "The main floor",
     )
+
+
+def test_try_extract_map_data_rejects_dimensions_without_pixels():
+    """A tiny frame cannot declare a huge map, or one over the size limit."""
+    for width, height in ((4000, 4000), (5000, 5000)):
+        body = stream_pb2.Map(
+            pixels=b"\xaa",
+            pixel_size=1,
+            info=stream_pb2.MapInfo(width=width, height=height),
+        ).SerializeToString()
+        assert try_extract_map_data((encode_varint(len(body)) + body).hex()) is None
+
+
+@pytest.mark.parametrize(
+    "data, size",
+    [
+        (b"\x1fZ\x01\x00" + b"\xff" * 100 + b"\x00", 6),  # match past the size
+        (b"\x50ABCDE", 4),  # literal past the size
+        (b"\x50ABCDE", 4000 * 4000 + 1),  # declared size over the limit
+    ],
+)
+def test_lz4_output_is_capped(data, size):
+    with pytest.raises(ValueError):
+        _lz4_block_decompress(data, size)

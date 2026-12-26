@@ -16,6 +16,7 @@ from ..const import (
     LEGACY_DPS_MAP,
     LEGACY_WORK_MODES,
     LEGACY_WORK_STATUS_MAP,
+    MAX_RAW_DPS,
 )
 from ..models import VacuumState
 
@@ -36,7 +37,9 @@ def update_state_legacy(
 
     # Store raw DPS
     raw = dict(state.raw_dps)
-    raw.update(dps)
+    for key, value in dps.items():
+        if key in raw or len(raw) < MAX_RAW_DPS:
+            raw[key] = value
     changes["raw_dps"] = raw
 
     for key, value in dps.items():

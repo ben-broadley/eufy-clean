@@ -90,6 +90,8 @@ _HOUSE_DOOR: tuple[tuple[int, int], ...] = (
 )
 
 _MAX_PNG_PX = 512
+# Largest map accepted, in cells. Also caps LZ4 output (outlines are 1 byte/cell).
+_MAX_MAP_PIXELS = 4000 * 4000
 
 
 @dataclass
@@ -154,6 +156,8 @@ def _hex_to_proto_bytes(hex_data: str) -> bytes:
 
 
 def _lz4_block_decompress(data: bytes, uncompressed_size: int) -> bytes:
+    if uncompressed_size > _MAX_MAP_PIXELS:
+        raise ValueError(f"LZ4 size {uncompressed_size} is over the limit")
     output = bytearray()
     pos = 0
     n = len(data)
@@ -166,6 +170,8 @@ def _lz4_block_decompress(data: bytes, uncompressed_size: int) -> bytes:
                 lit_len += extra
                 if extra != 255:
                     break
+        if len(output) + lit_len > uncompressed_size:
+            raise ValueError("LZ4 output is over the declared size")
         output.extend(data[pos: pos + lit_len]); pos += lit_len
         if pos >= n:
             break
@@ -177,6 +183,8 @@ def _lz4_block_decompress(data: bytes, uncompressed_size: int) -> bytes:
                 match_len += extra
                 if extra != 255:
                     break
+        if len(output) + match_len > uncompressed_size:
+            raise ValueError("LZ4 output is over the declared size")
         match_start = len(output) - offset
         for i in range(match_len):
             output.append(output[match_start + i])
@@ -213,7 +221,7 @@ def render_map_png(
     4. Encode to PNG bytes via img.save().
     """
     width, height = map_data.width, map_data.height
-    if width * height > 4000 * 4000:
+    if width * height > _MAX_MAP_PIXELS:
         raise ValueError(f"Map dimensions {width}x{height} exceed safety limit (max 4000x4000)")
     res = map_data.resolution or 5
     room_px = map_data.room_pixels
@@ -493,6 +501,10 @@ def try_extract_map_data(hex_data: str) -> MapData | None:
 
     if map_msg is None or not map_msg.info.width or not map_msg.info.height:
         return None
+    cells = map_msg.info.width * map_msg.info.height
+    if cells > _MAX_MAP_PIXELS:
+        _LOGGER.debug("Map ignored: %d cells is over the limit", cells)
+        return None
 
     raw = map_msg.pixels
     if len(raw) != map_msg.pixel_size:
@@ -501,6 +513,9 @@ def try_extract_map_data(hex_data: str) -> MapData | None:
         except Exception as exc:
             _LOGGER.debug("LZ4 decompress failed: %s", exc)
             return None
+    if len(raw) < (cells + 3) // 4:  # 2 bits per cell
+        _LOGGER.debug("Map ignored: %d bytes is too few for %d cells", len(raw), cells)
+        return None
 
     _LOGGER.debug(
         "Map decoded: %dx%d id=%d res=%d origin=(%d,%d)",

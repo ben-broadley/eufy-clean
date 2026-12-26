@@ -21,6 +21,7 @@ from ..const import (
     EUFY_CLEAN_NOVEL_CLEAN_SPEED,
     FAN_SUCTION_NAMES,
     KNOWN_UNPROCESSED_DPS,
+    MAX_RAW_DPS,
     MOP_WATER_LEVEL_NAMES,
     TRIGGER_SOURCE_NAMES,
     WORK_MODE_NAMES,
@@ -206,7 +207,10 @@ def update_state(
 
     # Always update raw_dps
     new_raw_dps = state.raw_dps.copy()
-    new_raw_dps.update(dps)
+    for key, value in dps.items():
+        # Kept for diagnostics only. Models use some tens of keys.
+        if key in new_raw_dps or len(new_raw_dps) < MAX_RAW_DPS:
+            new_raw_dps[key] = value
     changes["raw_dps"] = new_raw_dps
 
     # Dispatch on the DPS protocol, classified cloud-side at init by

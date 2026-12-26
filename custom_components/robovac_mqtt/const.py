@@ -599,6 +599,9 @@ DPS_MAP = {
     "UNDISTURBED": "157",
 }
 
+# Different DPS keys kept for diagnostics, so a misbehaving cloud can't fill the memory.
+MAX_RAW_DPS = 200
+
 # DPS keys that are known but intentionally not parsed.
 # Values are already stored in raw_dps for diagnostics.
 KNOWN_UNPROCESSED_DPS: frozenset[str] = frozenset(

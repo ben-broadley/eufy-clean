@@ -403,3 +403,63 @@ async def test_forget_map_active_raises(mock_coordinator, mock_config_entry):
         await entity.async_forget_map(11)
     mock_coordinator.async_forget_map.assert_not_called()
     mock_coordinator.async_send_command.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "command, params",
+    [
+        ("room_clean", {"room_ids": list(range(101))}),
+        ("room_clean", {"rooms": [{"id": 1}] * 101}),
+        ("zone_clean", {"zones": [[0, 0, 1, 1]] * 101}),
+        ("app_segment_clean", list(range(101))),
+    ],
+)
+async def test_send_command_rejects_oversized_lists(
+    mock_coordinator, mock_config_entry, command, params
+):
+    entity = RoboVacMQTTEntity(mock_coordinator, mock_config_entry)
+    with pytest.raises(HomeAssistantError, match="Too many items"):
+        await entity.async_send_command(command, params)
+    mock_coordinator.async_send_command.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_send_command_log_escapes_line_breaks(
+    mock_coordinator, mock_config_entry, caplog
+):
+    mock_coordinator.build_device_command = MagicMock(return_value={})
+    entity = RoboVacMQTTEntity(mock_coordinator, mock_config_entry)
+    await entity.async_send_command("x\nFORGED")
+    await entity.async_send_command("room_clean", {"rooms": [{"id": "y\nFORGED"}]})
+    assert "FORGED" in caplog.text
+    assert "\nFORGED" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_clean_history_drops_private_data(mock_coordinator, mock_config_entry):
+    record = {
+        "start_time": 1766700000,
+        "end_reason": "low_battery",
+        "clean_area": 42,
+        "started": "2026-12-25T22:39:58",
+        "uid": "1",
+        "home_id": 2,
+        "wifi_mac": "aa:bb",
+        "extra": '{"a": 1}',
+        "note": "https://example.invalid/x",
+        "ref": "abc123def456ghi789",
+    }
+    mock_coordinator.eufy_login.eufyApi.get_clean_records = AsyncMock(
+        return_value={"data": {"list": [record]}}
+    )
+    entity = RoboVacMQTTEntity(mock_coordinator, mock_config_entry)
+    reply = (await entity.async_get_clean_history())["reply"]
+    assert reply["data"]["list"] == [
+        {
+            "start_time": 1766700000,
+            "end_reason": "low_battery",
+            "clean_area": 42,
+            "started": "2026-12-25T22:39:58",
+        }
+    ]

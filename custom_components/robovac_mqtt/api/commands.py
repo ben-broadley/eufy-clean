@@ -48,7 +48,7 @@ def build_set_cleaning_mode_command(clean_mode: str) -> dict[str, str]:
     """Build command to set cleaning mode for both auto and room/area cleans."""
     clean_type_val = CLEAN_TYPE_MAP.get(_normalize_clean_mode(clean_mode))
     if clean_type_val is None:
-        _LOGGER.warning("Invalid clean_mode '%s' ignored", clean_mode)
+        _LOGGER.warning("Invalid clean_mode %r ignored", clean_mode)
         return {}
 
     param = CleanParam(clean_type={"value": clean_type_val})
@@ -108,7 +108,7 @@ def build_set_carpet_strategy_command(strategy: str) -> dict[str, str]:
             return _build_clean_param_command(
                 CleanParam(clean_carpet={"strategy": value})
             )
-    _LOGGER.warning("Invalid carpet strategy '%s' ignored", strategy)
+    _LOGGER.warning("Invalid carpet strategy %r ignored", strategy)
     return {}
 
 
@@ -122,7 +122,7 @@ def build_set_corner_cleaning_command(
     """
     level = MOP_LEVEL_MAP.get(water_level.lower())
     if level is None:
-        _LOGGER.warning("Invalid water_level '%s' ignored", water_level)
+        _LOGGER.warning("Invalid water_level %r ignored", water_level)
         return {}
     return _build_clean_param_command(
         CleanParam(mop_mode={"level": level, "corner_clean": MOP_CORNER_MAP[active]})
@@ -137,7 +137,7 @@ def build_set_smart_mode_command(active: bool) -> dict[str, str]:
 def build_set_cleaning_passes_command(passes: int) -> dict[str, str]:
     """Build command to set how many times each area is cleaned."""
     if passes < 1:
-        _LOGGER.warning("Invalid cleaning passes '%s' ignored", passes)
+        _LOGGER.warning("Invalid cleaning passes %r ignored", passes)
         return {}
     return _build_clean_param_command(CleanParam(clean_times=passes))
 
@@ -148,7 +148,7 @@ def build_set_water_level_command(
     """Build command to set mop water level for both auto and room/area cleans."""
     level_val = MOP_LEVEL_MAP.get(water_level.lower())
     if level_val is None:
-        _LOGGER.warning("Invalid water_level '%s' ignored", water_level)
+        _LOGGER.warning("Invalid water_level %r ignored", water_level)
         return {}
     # Corner mode shares this message: carry it, or it would reset to normal.
     corner = MOP_CORNER_MAP[corner_cleaning == "Deep"]
@@ -162,7 +162,7 @@ def build_set_cleaning_intensity_command(cleaning_intensity: str) -> dict[str, s
     """Build command to set cleaning intensity for both auto and room/area cleans."""
     extent_val = CLEAN_EXTENT_MAP.get(cleaning_intensity.lower())
     if extent_val is None:
-        _LOGGER.warning("Invalid cleaning_intensity '%s' ignored", cleaning_intensity)
+        _LOGGER.warning("Invalid cleaning_intensity %r ignored", cleaning_intensity)
         return {}
 
     param = CleanParam(clean_extent={"value": extent_val})
@@ -350,7 +350,7 @@ def build_set_room_custom_command(
             if clean_type_val is not None:
                 custom_cfg.clean_type.value = clean_type_val
             else:
-                _LOGGER.warning("Invalid clean_mode '%s' ignored", r_clean_mode)
+                _LOGGER.warning("Invalid clean_mode %r ignored", r_clean_mode)
 
         # Clean Times (Repeats)
         if r_clean_times:
@@ -364,7 +364,7 @@ def build_set_room_custom_command(
                 ]
             else:
                 _LOGGER.warning(
-                    "Invalid clean_intensity '%s' ignored", r_clean_intensity
+                    "Invalid clean_intensity %r ignored", r_clean_intensity
                 )
 
         # Edge Mopping (Corner Clean)
@@ -372,7 +372,7 @@ def build_set_room_custom_command(
             if r_edge_mopping in MOP_CORNER_MAP:
                 custom_cfg.mop_mode.corner_clean = MOP_CORNER_MAP[r_edge_mopping]
             else:
-                _LOGGER.warning("Invalid edge_mopping '%s' ignored", r_edge_mopping)
+                _LOGGER.warning("Invalid edge_mopping %r ignored", r_edge_mopping)
 
         # Fan Speed (Suction)
         if r_fan_speed:
@@ -383,16 +383,16 @@ def build_set_room_custom_command(
                     val = variants.index(speed_lower)
                     custom_cfg.fan.suction = cast(Fan.Suction, val)
                 else:
-                    _LOGGER.warning("Invalid fan_speed '%s' ignored", r_fan_speed)
+                    _LOGGER.warning("Invalid fan_speed %r ignored", r_fan_speed)
             except ValueError:
-                _LOGGER.warning("Error processing fan_speed '%s'", r_fan_speed)
+                _LOGGER.warning("Error processing fan_speed %r", r_fan_speed)
 
         # Water Level (Mop Mode)
         if r_water_level:
             if r_water_level.lower() in MOP_LEVEL_MAP:
                 custom_cfg.mop_mode.level = MOP_LEVEL_MAP[r_water_level.lower()]
             else:
-                _LOGGER.warning("Invalid water_level '%s' ignored", r_water_level)
+                _LOGGER.warning("Invalid water_level %r ignored", r_water_level)
 
         # Create Room Message
         room_msg = MapEditRequest.RoomsCustom.Parm.Room()
@@ -573,7 +573,7 @@ def build_set_off_peak_charging_command(
     )
     prefixed = encode_varint(len(off_peak_bytes)) + off_peak_bytes
     value = base64.b64encode(prefixed).decode()
-    _LOGGER.debug("Off-peak command DPS 176 field 22: %s", value)
+    _LOGGER.debug("Off-peak command DPS 176 field 22: %r", value)
     return {DPS_MAP["UNSETTING"]: value}
 
 
@@ -592,7 +592,7 @@ def build_set_unisetting_command(
     is always named as one to keep. Without a known map the command is refused.
     """
     if setting not in UNISETTING_SWITCHES:
-        _LOGGER.warning("Unknown robot setting '%s' ignored", setting)
+        _LOGGER.warning("Unknown robot setting %r ignored", setting)
         return {}
     data: dict[str, Any] = {UNISETTING_SWITCHES[setting][0]: {"value": active}}
     if setting == "multi_map" and not active:

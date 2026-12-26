@@ -233,7 +233,7 @@ class EufyLogin:
             if not model_info["deviceModel"]:
                 _LOGGER.warning(
                     "Cloud device %s kept with unknown model "
-                    "(productId=%s, name=%s); report this so a "
+                    "(productId=%r, name=%r); report this so a "
                     "TUYA_PRODUCT_MODELS mapping can be added",
                     dev_id,
                     device.get("productId") or device.get("productKey"),

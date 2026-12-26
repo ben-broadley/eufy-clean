@@ -420,11 +420,11 @@ class SceneSelectEntity(CoordinatorEntity[EufyCleanCoordinator], SelectEntity):
             None,
         )
         if not scene:
-            _LOGGER.error("Task '%s' not found", option)
+            _LOGGER.error("Task %r not found", option)
             return
 
         scene_id = scene["id"]
-        _LOGGER.info("Triggering scene '%s' (ID: %s)", option, scene_id)
+        _LOGGER.info("Triggering scene %r (ID: %s)", option, scene_id)
 
         command = self.coordinator.build_device_command("scene_clean", scene_id=scene_id)
         await self.coordinator.async_send_command(command)
@@ -502,14 +502,14 @@ class RoomSelectEntity(CoordinatorEntity[EufyCleanCoordinator], SelectEntity):
             None,
         )
         if not room:
-            _LOGGER.error("Room '%s' not found", option)
+            _LOGGER.error("Room %r not found", option)
             return
 
         room_id = room["id"]
         # Use discovered map_id if available, otherwise fallback to 1
         map_id = self.coordinator.data.map_id or 1
         _LOGGER.info(
-            "Triggering cleaning for room '%s' (ID: %s, Map ID: %s)",
+            "Triggering cleaning for room %r (ID: %s, Map ID: %s)",
             option,
             room_id,
             map_id,

@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 import time
+from collections import deque
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any
@@ -18,11 +19,7 @@ from homeassistant.components.persistent_notification import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.device_registry import (
-    CONNECTION_NETWORK_MAC,
-    DeviceInfo,
-    format_mac,
-)
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
@@ -63,6 +60,13 @@ _LOGGER = logging.getLogger(__name__)
 
 _CLOUD_POLL_INTERVAL = timedelta(seconds=30)
 _MAX_BACKOFF_INTERVAL = timedelta(minutes=5)
+# Limits on what a misbehaving robot or cloud can make us do.
+_MAX_TRAIL_POINTS = 10000
+_MAX_SAVED_MAPS = 20
+_MAPS_SAVE_INTERVAL = 10.0  # seconds between writes of the map list
+_MIN_RENDER_INTERVAL = 1.0  # seconds between back-to-back map renders
+_NOTIFY_WINDOW = 600.0  # seconds
+_NOTIFY_MAX = 5  # phone error alerts per window, each code at most once
 _FAILURE_THRESHOLD = 5  # Raise UpdateFailed after this many consecutive failures
 
 
@@ -153,13 +157,17 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         self._map_data: MapData | None = None
         self._map_layers = MapLayers()
         self._robot_pixel: tuple[int, int] | None = None
-        self._robot_trail: list[tuple[int, int]] = []
+        self._robot_trail: deque[tuple[int, int]] = deque(maxlen=_MAX_TRAIL_POINTS)
         self._dock_pixel: tuple[int, int] | None = None
         self._dock_arrival_time: float | None = None
         self._last_robot_render: float = 0.0
         self.map_image: bytes | None = None
         self._render_task: asyncio.Task | None = None
+        self._render_pending: bool = False
         self._last_notified_error_code: int = 0
+        self._mobile_notified: dict[int, float] = {}  # code -> time sent
+        self._last_maps_save: float = float("-inf")
+        self._maps_save_cancel: CALLBACK_TYPE | None = None
         self._last_map_save: float = 0.0
 
         if dps := device_info.get("dps"):
@@ -197,7 +205,9 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
     @property
     def device_info(self) -> DeviceInfo:
         """Return device info."""
-        info = DeviceInfo(
+        # The MAC the robot reports is not published: Home Assistant would merge this device
+        # with any other that has the same one.
+        return DeviceInfo(
             identifiers={(DOMAIN, self.device_id)},
             name=self.device_name,
             manufacturer="Eufy",
@@ -205,10 +215,6 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             serial_number=self.serial_number,
             sw_version=self.firmware_version,
         )
-        # Add MAC address from DPS 169 DeviceInfo if available
-        if mac := self.data.device_mac:
-            info["connections"] = {(CONNECTION_NETWORK_MAC, format_mac(mac))}
-        return info
 
     async def initialize(self) -> None:
         """Initialize connection to the device."""
@@ -497,12 +503,12 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         if desc is not None:
             map_id, name = desc
             if self.last_seen_maps.get(map_id) != name:
-                self.last_seen_maps[map_id] = name
+                self._add_map(map_id, name)
                 _LOGGER.debug(
                     "Discovered map %d = %r for %s", map_id, name, self.device_name
                 )
                 self.async_update_listeners()
-                self.hass.async_create_task(self.async_save_maps())
+                self._queue_save_maps()
             return
 
         # Small channels (<200 hex chars = ~100 bytes): try as robot pose (DynamicData).
@@ -696,14 +702,31 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         return None
 
     def _rerender_map(self) -> None:
-        """Schedule an async map re-render, cancelling any in-flight render."""
+        """Schedule a map re-render. One runs at a time; the newest data wins.
+
+        Cancelling a task cannot stop its executor thread, so a request made
+        during a render is noted and served when that render ends.
+        """
         if self._map_data is None:
             return
         if self._render_task and not self._render_task.done():
-            self._render_task.cancel()
+            self._render_pending = True
+            return
         self._render_task = self.hass.async_create_task(self._async_rerender_map())
 
     async def _async_rerender_map(self) -> None:
+        """Render, then render again if newer data arrived in the meantime."""
+        while True:
+            self._render_pending = False
+            try:
+                await self._async_render_once()
+            except Exception:
+                _LOGGER.exception("Map render failed for %s", self.device_name)
+            if not self._render_pending:
+                return
+            await asyncio.sleep(_MIN_RENDER_INTERVAL)
+
+    async def _async_render_once(self) -> None:
         """Re-render the PNG in a thread executor so PIL does not block the event loop."""
         if self._map_data is None:
             return
@@ -734,10 +757,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 robot_style=robot_style,
             )
 
-        try:
-            png = await self.hass.async_add_executor_job(_render)
-        except asyncio.CancelledError:
-            return
+        png = await self.hass.async_add_executor_job(_render)
         self.map_image = png
         _LOGGER.debug("Map image updated (%d bytes PNG) for %s", len(png), self.device_name)
         self.hass.async_create_task(self._async_save_map_image())
@@ -785,7 +805,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         if code != self._last_notified_error_code:
             self._last_notified_error_code = code
             mobile_svc = opts.get(CONF_NOTIFY_MOBILE_SERVICE, DEFAULT_NOTIFY_MOBILE_SERVICE).strip()
-            if mobile_svc:
+            if mobile_svc and self._allow_mobile_notification(code):
                 self.hass.async_create_task(
                     self.hass.services.async_call(
                         "notify", mobile_svc,
@@ -793,6 +813,18 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                         blocking=False,
                     )
                 )
+
+    def _allow_mobile_notification(self, code: int) -> bool:
+        """Limit repeat phone alerts, also across the error clearing."""
+        now = time.monotonic()
+        self._mobile_notified = {
+            c: t for c, t in self._mobile_notified.items() if now - t < _NOTIFY_WINDOW
+        }
+        if code in self._mobile_notified or len(self._mobile_notified) >= _NOTIFY_MAX:
+            _LOGGER.debug("Phone alert for error %s held back for %s", code, self.device_name)
+            return False
+        self._mobile_notified[code] = now
+        return True
 
     def _clear_error_notification(self) -> None:
         """Dismiss the persistent error notification when error clears."""
@@ -810,6 +842,10 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         if self._segment_update_cancel:
             self._segment_update_cancel()
             self._segment_update_cancel = None
+        if self._maps_save_cancel:
+            self._maps_save_cancel()
+            self._maps_save_cancel = None
+            self.hass.async_create_task(self.async_save_maps())
         self._clear_error_notification()
 
     @callback
@@ -948,9 +984,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 len(self.last_seen_segments) if self.last_seen_segments else 0,
                 self.device_name,
             )
-            self.last_seen_maps = {
-                int(k): v for k, v in (data.get("last_seen_maps") or {}).items()
-            }
+            saved_maps = list((data.get("last_seen_maps") or {}).items())
+            self.last_seen_maps = {int(k): v for k, v in saved_maps[-_MAX_SAVED_MAPS:]}
             if map_b64 := data.get("map_image_png"):
                 self.map_image = base64.b64decode(map_b64)
                 _LOGGER.debug(
@@ -959,7 +994,9 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                     self.device_name,
                 )
             if trail := data.get("robot_trail"):
-                self._robot_trail = [tuple(p) for p in trail]
+                self._robot_trail = deque(
+                    (tuple(p) for p in trail), maxlen=_MAX_TRAIL_POINTS
+                )
                 _LOGGER.debug(
                     "Loaded robot trail (%d points) for %s",
                     len(self._robot_trail),
@@ -1047,8 +1084,37 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         to call on every state update.
         """
         if map_id and map_id > 0 and map_id not in self.last_seen_maps:
-            self.last_seen_maps[map_id] = ""
-            self.hass.async_create_task(self.async_save_maps())
+            self._add_map(map_id, "")
+            self._queue_save_maps()
+
+    def _add_map(self, map_id: int, name: str) -> None:
+        """Store a map id, dropping the oldest (unnamed first) past the limit."""
+        self.last_seen_maps[map_id] = name
+        while len(self.last_seen_maps) > _MAX_SAVED_MAPS:
+            keep = (map_id, self.data.map_id)
+            others = [i for i in self.last_seen_maps if i not in keep]
+            del self.last_seen_maps[
+                next((i for i in others if not self.last_seen_maps[i]), others[0])
+            ]
+
+    @callback
+    def _queue_save_maps(self) -> None:
+        """Save the map list now, or once later if it was just saved."""
+        if self._maps_save_cancel:
+            return
+        wait = self._last_maps_save + _MAPS_SAVE_INTERVAL - time.monotonic()
+        if wait > 0:
+            self._maps_save_cancel = async_call_later(
+                self.hass, wait, self._async_save_queued_maps
+            )
+            return
+        self._last_maps_save = time.monotonic()
+        self.hass.async_create_task(self.async_save_maps())
+
+    @callback
+    def _async_save_queued_maps(self, _now: Any) -> None:
+        self._maps_save_cancel = None
+        self._queue_save_maps()
 
     async def async_save_maps(self) -> None:
         """Persist discovered saved-map id→name to storage."""

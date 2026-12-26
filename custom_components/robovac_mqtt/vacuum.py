@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -192,7 +193,31 @@ async def async_setup_entry(
     )
 
 
-_PRIVATE_FIELD_PARTS = ("url", "path", "sn", "user", "token", "account", "email", "key")
+_PRIVATE_FIELD_PARTS = (
+    "url", "path", "sn", "user", "token", "account", "email", "key",
+    "uid", "ssid", "image", "file", "link", "device", "member", "owner", "homeid", "home_id",
+)
+# Most rooms or zones accepted in one command.
+_MAX_COMMAND_ITEMS = 100
+
+
+def _is_private_value(value: Any) -> bool:
+    """Spot links, emails, embedded JSON and long ids in a string, whatever its key."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    return (
+        "://" in text
+        or "@" in text
+        or text.startswith(("{", "["))
+        or bool(re.fullmatch(r"(?=.*[A-Za-z])(?=.*\d)[\w+/=-]{16,}", text))
+    )
+
+
+def _check_list_size(*values: Any) -> None:
+    """Refuse lists large enough to stall Home Assistant."""
+    if any(isinstance(v, list) and len(v) > _MAX_COMMAND_ITEMS for v in values):
+        raise HomeAssistantError(f"Too many items (limit {_MAX_COMMAND_ITEMS})")
 
 
 def _without_private_fields(value: Any) -> Any:
@@ -202,9 +227,11 @@ def _without_private_fields(value: Any) -> Any:
             k: _without_private_fields(v)
             for k, v in value.items()
             if not any(part in str(k).lower() for part in _PRIVATE_FIELD_PARTS)
+            and not str(k).lower().endswith("mac")
+            and not _is_private_value(v)
         }
     if isinstance(value, list):
-        return [_without_private_fields(v) for v in value]
+        return [_without_private_fields(v) for v in value if not _is_private_value(v)]
     return value
 
 
@@ -388,7 +415,7 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
                     room_ids.append(int(r["id"]))
                     valid_rooms.append(r)
                 except (ValueError, TypeError):
-                    _LOGGER.warning("Skipping room with invalid id: %s", r.get("id"))
+                    _LOGGER.warning("Skipping room with invalid id: %r", r.get("id"))
 
             if not room_ids:
                 return
@@ -486,6 +513,7 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
 
     async def async_clean_segments(self, segment_ids: list[str], **kwargs: Any) -> None:
         """Clean specific segments with current custom parameters."""
+        _check_list_size(segment_ids)
         room_ids = [
             int(segment_id) for segment_id in segment_ids if segment_id.isdigit()
         ]
@@ -691,6 +719,7 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
         **kwargs: Any,
     ) -> None:
         """Send a raw command to the vacuum."""
+        _check_list_size(params, *(params.values() if isinstance(params, dict) else ()))
         if command == "scene_clean":
             if isinstance(params, dict) and "scene_id" in params:
                 scene_id = params["scene_id"]
@@ -755,7 +784,7 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
             return
 
         _LOGGER.warning(
-            "Command %s with params %s generated an empty payload (invalid parameters).",
+            "Command %r with params %r generated an empty payload (invalid parameters).",
             command,
             params,
         )

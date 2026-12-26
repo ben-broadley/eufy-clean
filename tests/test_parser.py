@@ -723,3 +723,12 @@ def test_cleaning_stats_user_total():
     assert new_state.total_cleaning_time == 18000
     assert new_state.total_cleaning_count == 42
     assert "cleaning_totals" in new_state.received_fields
+
+
+def test_raw_dps_keeps_a_limited_number_of_keys():
+    """A cloud that keeps inventing keys must not fill the memory."""
+    state, _ = update_state(VacuumState(), {f"x{i}": i for i in range(1000)})
+    assert len(state.raw_dps) == 200
+    state, _ = update_state(state, {"x0": "new", "y": 1})
+    assert state.raw_dps["x0"] == "new"
+    assert "y" not in state.raw_dps
